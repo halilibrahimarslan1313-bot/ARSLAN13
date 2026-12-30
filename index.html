@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b1220" />
+    <meta
+      name="description"
+      content="CİM Enerji güneş paneli saha ve robot kontrol arayüzü"
+    />
+    <link rel="icon" href="data:," />
+    <title>CİM Enerji | Saha Paneli</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="#" aria-label="CİM Enerji ana sayfa">
+          <span class="brand-mark" aria-hidden="true">✦</span>
+          <span>CİM <strong>ENERJİ</strong></span>
+        </a>
+        <div class="top-actions">
+          <span class="connection-pill" id="connection-pill">
+            <span class="status-dot"></span>
+            <span id="connection-label">Bağlı değil</span>
+          </span>
+          <button class="button button-outline" id="sync-button" type="button" disabled>
+            <span aria-hidden="true">↻</span>
+            <span>Eksikleri Eşitle</span>
+          </button>
+          <button class="button button-gold" id="upload-button" type="button">
+            <span aria-hidden="true">＋</span>
+            Dosya Yükle
+          </button>
+          <input
+            id="cad-file"
+            type="file"
+            accept=".dxf,.dwg"
+            hidden
+            aria-label="AutoCAD dosyası seç"
+          />
+        </div>
+      </header>
+
+      <nav class="tabs" aria-label="Ana menü">
+        <button class="tab active" data-view="map" type="button">Harita / Rapor</button>
+        <button class="tab" data-view="control" type="button">Kontrol</button>
+        <button class="tab" data-view="connection" type="button">Bağlantı</button>
+      </nav>
+
+      <section class="view active" id="view-map" aria-labelledby="map-heading">
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow">SAHA YÖNETİMİ</p>
+            <h1 id="map-heading">Harita ve tarama</h1>
+            <p class="subtitle" id="project-subtitle">Başlamak için AutoCAD saha dosyanı yükle.</p>
+          </div>
+          <div class="project-status" id="project-status">
+            <span class="status-dot muted"></span>
+            Dosya bekleniyor
+          </div>
+        </div>
+
+        <section class="empty-state card" id="empty-state">
+          <div class="empty-icon" aria-hidden="true">⌁</div>
+          <h2>Saha haritası henüz yüklenmedi</h2>
+          <p>
+            Bir <strong>DXF</strong> dosyası yükle. Dosya seçilene kadar saha haritası
+            ve panel sıraları gösterilmez.
+          </p>
+          <button class="button button-gold button-large" id="empty-upload" type="button">
+            AutoCAD dosyası seç
+          </button>
+          <small>DXF çizimleri tarayıcıda okunur. DWG için DXF olarak dışa aktar.</small>
+        </section>
+
+        <section class="map-workspace card" id="map-workspace" hidden>
+          <div class="map-toolbar">
+            <div class="map-file-info">
+              <span class="file-icon" aria-hidden="true">CAD</span>
+              <div>
+                <strong id="file-name">Saha çizimi</strong>
+                <span id="file-summary">0 sıra · 0 panel</span>
+              </div>
+            </div>
+            <div class="map-tools">
+              <label class="sr-only" for="table-count">Bir masadaki sıra sayısı</label>
+              <select id="table-count" title="Bir masadaki sıra sayısı">
+                <option value="1">1 sıra / masa</option>
+                <option value="2" selected>2 sıra / masa</option>
+                <option value="3">3 sıra / masa</option>
+                <option value="4">4 sıra / masa</option>
+              </select>
+              <button class="icon-button" id="zoom-out" type="button" aria-label="Uzaklaştır">−</button>
+              <button class="icon-button" id="zoom-in" type="button" aria-label="Yakınlaştır">＋</button>
+              <button class="icon-button" id="replace-file" type="button" aria-label="Dosyayı değiştir">⇧</button>
+            </div>
+          </div>
+
+          <div class="map-meta">
+            <div class="legend">
+              <span><i class="legend-box pending"></i> Bekliyor</span>
+              <span><i class="legend-box scanned"></i> Taranmış</span>
+              <span><i class="legend-box fault"></i> Arızalı</span>
+            </div>
+            <span class="gesture-hint">Bir panele 2 sn basılı tut, sonra yönü göster</span>
+          </div>
+
+          <div class="map-scroll" id="map-scroll">
+            <div class="map-canvas" id="map-canvas" aria-label="Yüklenen saha haritası">
+              <div class="rows" id="rows"></div>
+              <div class="direction-preview" id="direction-preview" hidden></div>
+            </div>
+          </div>
+          <div class="map-footer">
+            <span id="selection-label">Bir sıraya dokunarak panel sayısını gör.</span>
+            <span id="robot-position">Robot konumu: —</span>
+          </div>
+        </section>
+
+        <section class="stats-grid" id="stats-grid" hidden>
+          <article class="stat-card card">
+            <span>Taranan panel</span>
+            <strong id="scanned-count">0</strong>
+          </article>
+          <article class="stat-card card">
+            <span>Arızalı panel</span>
+            <strong class="text-red" id="fault-count">0</strong>
+          </article>
+          <article class="stat-card card">
+            <span>Toplam sıra</span>
+            <strong id="row-count">0</strong>
+          </article>
+          <article class="stat-card card">
+            <span>Toplam panel</span>
+            <strong id="panel-count">0</strong>
+          </article>
+        </section>
+
+        <div class="bottom-actions" id="bottom-actions" hidden>
+          <button class="button button-primary" id="report-button" type="button">
+            Gün Sonu Raporu
+          </button>
+          <button class="button button-danger" id="reset-button" type="button">
+            Günlük Verileri Sıfırla
+          </button>
+        </div>
+      </section>
+
+      <section class="view" id="view-control" aria-labelledby="control-heading">
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow">ROBOT</p>
+            <h1 id="control-heading">Manuel kontrol</h1>
+            <p class="subtitle">Motor hareketleri yalnızca robot bağlantısı doğrulandıktan sonra kullanılabilir.</p>
+          </div>
+          <div class="project-status" id="control-status">
+            <span class="status-dot"></span>
+            Bağlı değil
+          </div>
+        </div>
+        <div class="notice notice-warning" id="control-notice">
+          Robota bağlı değilsin. Önce Bağlantı ekranından ESP32 ağına bağlan.
+        </div>
+        <div class="control-actions">
+          <button class="button button-danger control-command" type="button" disabled data-command="stop">STOP</button>
+          <button class="button button-primary control-command" type="button" disabled data-command="resume">DEVAM</button>
+        </div>
+        <div class="motor-grid">
+          <div class="motor-column">
+            <h2>Sol Motor</h2>
+            <button class="control-command" type="button" disabled data-command="left_forward">⌃ &nbsp; İLERİ</button>
+            <button class="control-command" type="button" disabled data-command="left_reverse">⌄ &nbsp; GERİ</button>
+          </div>
+          <div class="motor-column">
+            <h2>Sağ Motor</h2>
+            <button class="control-command" type="button" disabled data-command="right_forward">⌃ &nbsp; İLERİ</button>
+            <button class="control-command" type="button" disabled data-command="right_reverse">⌄ &nbsp; GERİ</button>
+          </div>
+        </div>
+        <div class="motor-column shared-controls">
+          <h2>Ortak Buton</h2>
+          <button class="control-command" type="button" disabled data-command="forward">⌃⌃ &nbsp; İLERİ</button>
+          <button class="control-command" type="button" disabled data-command="reverse">⌄⌄ &nbsp; GERİ</button>
+        </div>
+        <div class="speed-options" aria-label="Robot hızı">
+          <button type="button" disabled data-speed="max">Hız Max</button>
+          <button type="button" disabled data-speed="medium" class="selected">Hız Orta</button>
+          <button type="button" disabled data-speed="low">Hız Düşük</button>
+        </div>
+        <p class="muted-copy">
+          Hareket için butona basılı tut. Bırakınca STOP gönderilir. ESP32 ayrıca
+          5 saniyelik komut süresi dolunca motorları durdurmalıdır.
+        </p>
+      </section>
+
+      <section class="view" id="view-connection" aria-labelledby="connection-heading">
+        <div class="page-heading">
+          <div>
+            <p class="eyebrow">ESP32 • YEREL AĞ</p>
+            <h1 id="connection-heading">Robot bağlantısı</h1>
+            <p class="subtitle">İnternet gerekmez; telefon ve robot aynı Wi-Fi ağında olmalı.</p>
+          </div>
+          <div class="project-status" id="connection-status">
+            <span class="status-dot"></span>
+            Bağlı değil
+          </div>
+        </div>
+        <article class="connection-card card">
+          <div class="wifi-symbol" aria-hidden="true">⌁</div>
+          <div>
+            <h2>ESP32_Ustoz_AP</h2>
+            <p>Robotun yerel Wi-Fi ağı</p>
+          </div>
+          <span class="network-address">192.168.4.1</span>
+        </article>
+        <div class="notice notice-info">
+          Bu tarayıcı yakındaki Wi-Fi ağlarını tarayamaz. Telefonunun Wi-Fi ayarlarından
+          <strong>ESP32_Ustoz_AP</strong> ağına bağlan, sonra ESP32 durum API'sini dene.
+        </div>
+        <div class="connection-steps card">
+          <h2>Bağlanma adımları</h2>
+          <ol>
+            <li>Telefonun Wi-Fi ayarlarını aç.</li>
+            <li><strong>ESP32_Ustoz_AP</strong> ağına bağlan. İnternet uyarısını yok sayabilirsin.</li>
+            <li>Uygulamaya dönüp ESP32 bağlantısını dene.</li>
+          </ol>
+          <label class="api-label" for="api-base">ESP32 adresi</label>
+          <input id="api-base" class="api-input" type="url" inputmode="url" value="http://192.168.4.1" autocomplete="url" />
+          <button class="button button-primary" id="verify-connection" type="button">
+            ESP32'ye bağlan
+          </button>
+          <button class="button button-outline disconnect-button" id="disconnect" type="button" hidden>
+            Bağlantıyı kes
+          </button>
+          <p class="inline-message" id="connection-message" role="status"></p>
+        </div>
+        <div class="device-list card">
+          <h2>Robot anlık durum</h2>
+          <div class="device-row"><span>ESP32</span><strong id="esp-status">Bağlantı yok</strong></div>
+          <div class="device-row"><span>Sol / sağ motor</span><strong id="motors-status">Durum verisi bekleniyor</strong></div>
+          <div class="device-row"><span>Fırça motoru</span><strong id="brush-status">Durum verisi bekleniyor</strong></div>
+          <div class="device-row"><span>Ön / arka lazer</span><strong id="lasers-status">Durum verisi bekleniyor</strong></div>
+        </div>
+      </section>
+      <footer class="footer">CİM ENERJİ <span>•</span> Güneş paneli termal analiz sistemi</footer>
+    </main>
+    <dialog id="panel-dialog">
+      <form method="dialog">
+        <button class="dialog-close" aria-label="Kapat">×</button>
+        <p class="eyebrow">PANEL BİLGİSİ</p>
+        <h2 id="dialog-title">1. Masa · 1. Sıra · 1. Panel</h2>
+        <p id="dialog-content">Tarama bekleniyor</p>
+        <img id="dialog-image" class="thermal-image" alt="Panelin termal görüntüsü" hidden />
+        <div class="dialog-buttons">
+          <button class="button button-outline" value="cancel">Kapat</button>
+          <button class="button button-danger" id="mark-fault" value="fault">Arızalı işaretle</button>
+          <button class="button button-primary" id="mark-scanned" value="scanned">Taranmış işaretle</button>
+        </div>
+      </form>
+    </dialog>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script src="./app.js"></script>
+  </body>
+</html>

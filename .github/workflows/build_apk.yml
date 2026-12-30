@@ -1,0 +1,95 @@
+name: Build Flutter APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.41.0"
+          channel: stable
+          cache: true
+
+      - name: Generate Android and iOS platform scaffolding
+        run: |
+          flutter create \
+            --platforms=android,ios \
+            --org=com.cimenerji \
+            --project-name=cim_enerji_app \
+            "$RUNNER_TEMP/cim_enerji_scaffold"
+          cp -R "$RUNNER_TEMP/cim_enerji_scaffold/android" "$GITHUB_WORKSPACE/flutter_app/"
+          cp -R "$RUNNER_TEMP/cim_enerji_scaffold/ios" "$GITHUB_WORKSPACE/flutter_app/"
+          cp "$RUNNER_TEMP/cim_enerji_scaffold/.metadata" "$GITHUB_WORKSPACE/flutter_app/.metadata"
+          python3 - <<'PY'
+          from pathlib import Path
+
+          manifest_path = Path("flutter_app/android/app/src/main/AndroidManifest.xml")
+          manifest = manifest_path.read_text()
+          if "android.permission.INTERNET" not in manifest:
+              manifest = manifest.replace(
+                  "<application",
+                  '<uses-permission android:name="android.permission.INTERNET" />\n    <application',
+                  1,
+              )
+          if "android:usesCleartextTraffic" not in manifest:
+              manifest = manifest.replace(
+                  "<application",
+                  '<application android:usesCleartextTraffic="true"',
+                  1,
+              )
+          manifest_path.write_text(manifest)
+
+          plist_path = Path("flutter_app/ios/Runner/Info.plist")
+          plist = plist_path.read_text()
+          if "NSAllowsLocalNetworking" not in plist:
+              insertion = """\t<key>NSLocalNetworkUsageDescription</key>
+          <string>ESP32 robotuyla yerel Wi-Fi üzerinden haberleşmek için kullanılır.</string>
+          <key>NSAppTransportSecurity</key>
+          <dict>
+              <key>NSAllowsLocalNetworking</key>
+              <true/>
+          </dict>
+          """
+              closing = plist.rfind("</dict>")
+              if closing == -1:
+                  raise RuntimeError("Info.plist üst seviye sözlüğü bulunamadı.")
+              plist = plist[:closing] + insertion + plist[closing:]
+          plist_path.write_text(plist)
+          PY
+
+      - name: Get Flutter dependencies
+        working-directory: flutter_app
+        run: flutter pub get
+
+      - name: Run Flutter tests
+        working-directory: flutter_app
+        run: flutter test
+
+      - name: Build release APK
+        working-directory: flutter_app
+        run: flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cim-enerji-release-apk-${{ github.run_number }}
+          path: flutter_app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
