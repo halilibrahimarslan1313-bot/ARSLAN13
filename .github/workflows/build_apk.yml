@@ -74,6 +74,16 @@ jobs:
           plist_path.write_text(plist)
           PY
 
+      - name: Upload generated platform scaffolding
+        uses: actions/upload-artifact@v4
+        with:
+          name: cim-enerji-platform-scaffold
+          path: |
+            flutter_app/android/
+            flutter_app/ios/
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Get Flutter dependencies
         working-directory: flutter_app
         run: flutter pub get
