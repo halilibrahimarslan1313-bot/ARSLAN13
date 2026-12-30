@@ -7,6 +7,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _background = Color(0xFF0B1220);
@@ -216,7 +219,13 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
       final extension = _cadExtension(file.extension, file.name);
       if (mounted) setState(() => _loadingCadFile = true);
       try {
-        final bytes = extension == 'dxf' ? await file.readAsBytes() : null;
+        Uint8List? bytes;
+        if (extension == 'dxf') {
+          bytes = await file.readAsBytes();
+          if (bytes.isEmpty && file.path != null) {
+            bytes = await File(file.path!).readAsBytes();
+          }
+        }
         await _loadCadFile(name: file.name, extension: extension, bytes: bytes);
       } finally {
         if (mounted && _loadingCadFile) setState(() => _loadingCadFile = false);
@@ -672,41 +681,91 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: _surface,
-        title: const Text('Günlük veriler sıfırlansın mı?'),
-        content: const Text('Önce dışa aktarılabilir JSON yedeği hazırlanacak.'),
+        title: const Text('Saha sıfırlansın mı?'),
+        content: const Text('Yüklenen dosya, sıra/panel haritası ve tarama verileri tamamen silinir.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('VAZGEÇ')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('YEDEKLE VE SIFIRLA')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('SIFIRLA')),
         ],
       ),
     );
     if (confirmed != true) return;
+    setState(() {
+      _rows.clear();
+      _projectName = '';
+      _detectedTables = null;
+      _selectedRow = null;
+      _startRow = null;
+      _startPanel = null;
+      _direction = 1;
+      _syncCursor = '';
+    });
+    await _saveSession();
+    _showMessage('Saha sıfırlandı: 0 sıra · 0 panel');
+  }
+
+  Future<void> _exportPdfReport() async {
     try {
-      final backup = jsonEncode({
-        'createdAt': DateTime.now().toIso8601String(),
-        'projectName': _projectName,
-        'rows': _rows.map((row) => row.toJson()).toList(),
-      });
-      final saved = await FilePicker.saveFile(
-        fileName: 'cim-enerji-yedek-${DateTime.now().toIso8601String().substring(0, 10)}.json',
-        mimeType: 'application/json',
-        bytes: Uint8List.fromList(utf8.encode(backup)),
+      final pdf = pw.Document();
+      final now = DateTime.now();
+      final date =
+          '${now.day.toString().padLeft(2, '0')}.${now.month.toString().padLeft(2, '0')}.${now.year} '
+          '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+      pdf.addPage(
+        pw.MultiPage(
+          pageFormat: PdfPageFormat.a4,
+          margin: const pw.EdgeInsets.all(24),
+          build: (context) => [
+            pw.Header(
+              level: 0,
+              child: pw.Text(
+                'CİM ENERJİ - GÜN SONU RAPORU',
+                style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold),
+              ),
+            ),
+            pw.Text('Tarih: $date'),
+            pw.Text('Dosya: ${_projectName.isEmpty ? 'Dosya yüklenmedi' : _projectName}'),
+            pw.SizedBox(height: 10),
+            pw.Text('Masa: ${_detectedTables ?? 0}'),
+            pw.Text('Sıra: ${_rows.length}'),
+            pw.Text('Toplam panel: $_totalPanels'),
+            pw.Text('Taranan: $_scannedPanels'),
+            pw.Text('Arızalı: $_faultPanels'),
+            pw.SizedBox(height: 12),
+            pw.TableHelper.fromTextArray(
+              headers: const ['Sıra', 'Masa', 'Panel', 'Taranan', 'Arızalı'],
+              data: [
+                for (var index = 0; index < _rows.length; index++)
+                  [
+                    '${index + 1}',
+                    '${_detectedTables == null ? _tableAndRow(index).table : _rows[index].tableCount}',
+                    '${_rows[index].panelCount}',
+                    '${_rows[index].status.where((status) => status == 'scanned').length}',
+                    '${_rows[index].status.where((status) => status == 'fault').length}',
+                  ],
+              ],
+              headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold),
+              headerDecoration: const pw.BoxDecoration(color: PdfColors.grey300),
+            ),
+          ],
+        ),
       );
-      if (saved == null) {
-        _showMessage('Yedekleme iptal edildi; tarama verileri korunuyor.');
-        return;
+
+      final bytes = await pdf.save();
+      final fileName =
+          'cim-enerji-gun-sonu-${now.toIso8601String().substring(0, 10)}.pdf';
+      final savedPath = await FilePicker.saveFile(
+        fileName: fileName,
+        mimeType: 'application/pdf',
+        bytes: bytes,
+      );
+      if (savedPath == null) {
+        await Printing.sharePdf(bytes: bytes, filename: fileName);
+      } else {
+        _showMessage('PDF raporu oluşturuldu.');
       }
-      setState(() {
-        for (final row in _rows) {
-          row.status.fillRange(0, row.status.length, 'pending');
-          row.temperatureC.fillRange(0, row.temperatureC.length, null);
-          row.thermalPng.fillRange(0, row.thermalPng.length, null);
-        }
-      });
-      await _saveSession();
-      _showMessage('Yedek alındı, günlük tarama durumları sıfırlandı.');
     } catch (error) {
-      _showMessage('Yedek alınamadı; veriler korunuyor: $error');
+      await _showImportError('PDF raporu oluşturulamadı: $error');
     }
   }
 
@@ -911,7 +970,7 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
               children: [
                 Expanded(
                   child: FilledButton.icon(
-                    onPressed: () => _showMessage('PDF raporu oluşturma bir sonraki aşamada eklenecek.'),
+                    onPressed: _exportPdfReport,
                     icon: const Icon(Icons.picture_as_pdf),
                     label: const Text('GÜN SONU RAPORU'),
                   ),
@@ -965,26 +1024,58 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
             onTapUp: (details) {
               final x = details.localPosition.dx;
               final panelIndex = (x / 46).floor();
-              if (panelIndex >= 0 && panelIndex < row.panelCount && x - panelIndex * 46 <= 42) {
+              if (!_suppressPanelTap &&
+                  panelIndex >= 0 &&
+                  panelIndex < row.panelCount &&
+                  x - panelIndex * 46 <= 42) {
                 _openPanel(rowIndex, panelIndex);
               }
             },
-            child: Listener(
-              behavior: HitTestBehavior.opaque,
-              onPointerDown: (event) {
-                final x = event.localPosition.dx;
-                final panelIndex = (x / 46).floor();
-                if (panelIndex >= 0 && panelIndex < row.panelCount && x - panelIndex * 46 <= 42) {
-                  _beginPanelHold(event, rowIndex, panelIndex);
-                }
-              },
-              child: CustomPaint(
-                size: Size(row.panelCount * 46.0 - 4, 52),
-                painter: _SolarPanelsPainter(
-                  row: row,
-                  startPanel: _startRow == rowIndex ? _startPanel : null,
-                  showPanelNumbers: _totalPanels <= 25000,
-                ),
+            onLongPressStart: (details) {
+              final x = details.localPosition.dx;
+              final panelIndex = (x / 46).floor();
+              if (panelIndex < 0 ||
+                  panelIndex >= row.panelCount ||
+                  x - panelIndex * 46 > 42) {
+                return;
+              }
+              setState(() {
+                _startRow = rowIndex;
+                _startPanel = panelIndex;
+                _selectedRow = rowIndex;
+              });
+              _holdActivated = true;
+              _suppressPanelTap = true;
+              _dragDirection = 0;
+              _showMessage('Yön belirlemek için parmağı sola veya sağa sürükle.');
+            },
+            onLongPressMoveUpdate: (details) {
+              if (!_holdActivated) return;
+              final delta = details.offsetFromOrigin.dx;
+              if (delta.abs() > 18) {
+                _dragDirection = delta > 0 ? 1 : -1;
+                setState(() => _direction = _dragDirection);
+              }
+            },
+            onLongPressEnd: (_) {
+              if (!_holdActivated) return;
+              if (_dragDirection != 0) _direction = _dragDirection;
+              unawaited(_saveSession());
+              setState(() {});
+              _showMessage(
+                _dragDirection == 0
+                    ? 'Başlangıç paneli seçildi.'
+                    : 'Başlangıç ve ${_direction == 1 ? 'sağa' : 'sola'} hareket yönü seçildi.',
+              );
+              _holdActivated = false;
+              Timer(const Duration(milliseconds: 450), () => _suppressPanelTap = false);
+            },
+            child: CustomPaint(
+              size: Size(row.panelCount * 46.0 - 4, 52),
+              painter: _SolarPanelsPainter(
+                row: row,
+                startPanel: _startRow == rowIndex ? _startPanel : null,
+                showPanelNumbers: _totalPanels <= 25000,
               ),
             ),
           ),

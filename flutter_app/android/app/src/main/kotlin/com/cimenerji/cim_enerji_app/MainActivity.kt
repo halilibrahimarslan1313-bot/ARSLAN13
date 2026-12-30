@@ -43,8 +43,22 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleCadIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_VIEW) return
-        val uri = intent.data ?: return
+        val action = intent?.action
+        if (action != Intent.ACTION_VIEW &&
+            action != Intent.ACTION_SEND &&
+            action != Intent.ACTION_SEND_MULTIPLE
+        ) return
+
+        val uri = when (action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> intent.clipData?.getItemAt(0)?.uri
+                ?: intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                ?: intent.data
+            Intent.ACTION_SEND_MULTIPLE -> intent.clipData?.getItemAt(0)?.uri
+                ?: intent.getParcelableExtra<ArrayList<Uri>>(Intent.EXTRA_STREAM)?.firstOrNull()
+                ?: intent.data
+            else -> null
+        } ?: return
         val name = displayName(uri)
         val extension = name.substringAfterLast('.', "").lowercase()
         if (extension !in setOf("dxf", "dwg", "dwf")) return
