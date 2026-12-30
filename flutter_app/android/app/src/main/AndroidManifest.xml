@@ -25,6 +25,22 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <intent-filter android:label="CİM Enerji">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\.dxf"/>
+                <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\.dwg"/>
+                <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\.dwf"/>
+                <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\.DXF"/>
+                <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\.DWG"/>
+                <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\.DWF"/>
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\.dxf"/>
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\.dwg"/>
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\.dwf"/>
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\.DXF"/>
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\.DWG"/>
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\.DWF"/>
+            </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

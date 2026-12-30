@@ -4,7 +4,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _background = Color(0xFF0B1220);
@@ -31,6 +33,7 @@ class CimEnerjiApp extends StatefulWidget {
 }
 
 class _CimEnerjiAppState extends State<CimEnerjiApp> {
+  static const _cadChannel = MethodChannel('com.cimenerji.cim_enerji_app/cad_import');
   final _httpClient = HttpClient()..connectionTimeout = const Duration(seconds: 4);
   final _apiController = TextEditingController(text: _defaultRobotUrl);
   final _preferences = SharedPreferencesAsync();
@@ -56,6 +59,7 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
   bool _connected = false;
   bool _connecting = false;
   bool _syncing = false;
+  bool _loadingCadFile = false;
   bool _holdActivated = false;
   bool _suppressPanelTap = false;
   bool _pollingStatus = false;
@@ -64,7 +68,13 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
   @override
   void initState() {
     super.initState();
-    unawaited(_restoreSession());
+    _cadChannel.setMethodCallHandler(_handleCadMethodCall);
+    unawaited(_initialize());
+  }
+
+  Future<void> _initialize() async {
+    await _restoreSession();
+    await _loadPendingCadFile();
   }
 
   @override
@@ -135,6 +145,50 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _showImportError(String message) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Dosya okunamadı'),
+        content: SingleChildScrollView(child: Text(message)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Tamam'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _handleCadMethodCall(MethodCall call) async {
+    if (call.method != 'openCadFile' || call.arguments is! Map) return;
+    await _openCadPayload(Map<String, dynamic>.from(call.arguments as Map));
+  }
+
+  Future<void> _loadPendingCadFile() async {
+    try {
+      final payload = await _cadChannel.invokeMapMethod<String, dynamic>('takePendingCadFile');
+      if (payload != null) await _openCadPayload(payload);
+    } catch (error) {
+      await _showImportError('Dosya uygulamaya aktarılamadı: $error');
+    }
+  }
+
+  Future<void> _openCadPayload(Map<String, dynamic> payload) async {
+    final name = payload['name'] as String? ?? 'drawing';
+    final extension = payload['extension'] as String?;
+    final error = payload['error'] as String?;
+    if (error != null) {
+      await _showImportError(error);
+      return;
+    }
+    final rawBytes = payload['bytes'];
+    final bytes = rawBytes is List<int> ? rawBytes : null;
+    await _loadCadFile(name: name, extension: extension, bytes: bytes);
+  }
+
   Future<void> _pickCadFile() async {
     try {
       final files = await FilePicker.pickFiles(
@@ -143,39 +197,66 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
       );
       if (files.isEmpty) return;
       final file = files.first;
-      final nameParts = file.name.split('.');
-      final extension = (file.extension ?? (nameParts.length > 1 ? nameParts.last : '')).toLowerCase();
-      if (extension == 'dwg' || extension == 'dwf') {
-        _showMessage(
-          '${extension.toUpperCase()} dosyası algılandı. Çizimi telefonda tutarak, uyumlu bir CAD programında DXF olarak dışa aktar ve yeniden seç.',
-        );
-        return;
-      }
-      if (extension != 'dxf') {
-        _showMessage('Desteklenen dosya türleri: DXF, DWG ve DWF. Harita için DWG/DWF dosyalarını DXF olarak dışa aktar.');
-        return;
-      }
-      final bytes = await file.xFile.readAsBytes();
-      final text = utf8.decode(bytes, allowMalformed: true);
-      final parsedRows = DxfReader.parse(text);
+      final extension = _cadExtension(file.extension, file.name);
+      final bytes = extension == 'dxf' ? await file.xFile.readAsBytes() : null;
+      await _loadCadFile(name: file.name, extension: extension, bytes: bytes);
+    } catch (error) {
+      await _showImportError('Dosya seçimi tamamlanamadı: $error');
+    }
+  }
+
+  String _cadExtension(String? extension, String name) {
+    final nameParts = name.split('.');
+    return (extension ?? (nameParts.length > 1 ? nameParts.last : '')).toLowerCase();
+  }
+
+  Future<void> _loadCadFile({
+    required String name,
+    required String? extension,
+    required List<int>? bytes,
+  }) async {
+    final normalizedExtension = _cadExtension(extension, name);
+    if (normalizedExtension == 'dwg' || normalizedExtension == 'dwf') {
+      await _showImportError(
+        '${normalizedExtension.toUpperCase()} dosyası algılandı. Çizimi telefonda tutarak, uyumlu bir CAD programında DXF olarak dışa aktar ve yeniden seç.',
+      );
+      return;
+    }
+    if (normalizedExtension != 'dxf') {
+      await _showImportError('Desteklenen dosya türleri DXF, DWG ve DWF. Harita oluşturmak için DXF seç.');
+      return;
+    }
+    if (bytes == null) {
+      await _showImportError('DXF dosyasının içeriği alınamadı. Dosyalar’dan tekrar seçmeyi dene.');
+      return;
+    }
+
+    setState(() => _loadingCadFile = true);
+    try {
+      final text = DxfReader.decode(bytes);
+      final parsedRows = await compute(DxfReader.parse, text);
       if (parsedRows.isEmpty) {
-        _showMessage('DXF içinde kapalı panel dikdörtgeni veya INSERT nesnesi bulunamadı.');
+        await _showImportError(
+          'Dosya açıldı ancak panel geometrisi bulunamadı. DXF’de panel sıraları kapalı LWPOLYLINE/POLYLINE, SOLID veya INSERT nesneleri olarak bulunmalıdır. AutoCAD’de ASCII DXF olarak dışa aktarıp tekrar deneyin.',
+        );
         return;
       }
       setState(() {
         _rows
           ..clear()
           ..addAll(parsedRows);
-        _projectName = file.name;
+        _projectName = name;
         _selectedRow = null;
         _startRow = null;
         _startPanel = null;
         _syncCursor = '';
       });
       await _saveSession();
-      _showMessage('${parsedRows.length} sıra ve ${_totalPanels} panel yüklendi.');
+      _showMessage('${parsedRows.length} sıra ve $_totalPanels panel yüklendi.');
     } catch (error) {
-      _showMessage('Dosya açılamadı: $error');
+      await _showImportError('DXF dosyası okunamadı: $error');
+    } finally {
+      if (mounted && _loadingCadFile) setState(() => _loadingCadFile = false);
     }
   }
 
@@ -638,11 +719,16 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
                     style: TextStyle(color: _muted),
                   ),
                   const SizedBox(height: 18),
-                  FilledButton.icon(
-                    onPressed: _pickCadFile,
-                    icon: const Icon(Icons.upload_file),
-                    label: const Text('DOSYA SEÇ'),
-                  ),
+                  if (_loadingCadFile) ...[
+                    const CircularProgressIndicator(),
+                    const SizedBox(height: 12),
+                    const Text('DXF okunuyor; sıra ve panel sayısı çıkarılıyor.'),
+                  ] else
+                    FilledButton.icon(
+                      onPressed: _pickCadFile,
+                      icon: const Icon(Icons.upload_file),
+                      label: const Text('DOSYA SEÇ'),
+                    ),
                 ],
               ),
             ),
@@ -1086,62 +1172,168 @@ class _DxfPoint {
 }
 
 class DxfReader {
+  static String decode(List<int> bytes) {
+    const binarySignature = 'AutoCAD Binary DXF';
+    if (bytes.length >= binarySignature.length &&
+        latin1.decode(bytes.take(binarySignature.length).toList()) == binarySignature) {
+      throw const FormatException('Binary DXF detected. Export the drawing as an ASCII DXF first.');
+    }
+
+    if (bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
+      return _decodeUtf16(bytes, littleEndian: true, offset: 2);
+    }
+    if (bytes.length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
+      return _decodeUtf16(bytes, littleEndian: false, offset: 2);
+    }
+
+    final sampleLength = bytes.length < 4096 ? bytes.length : 4096;
+    var littleEndianNulls = 0;
+    var bigEndianNulls = 0;
+    for (var index = 0; index + 1 < sampleLength; index += 2) {
+      if (bytes[index + 1] == 0) littleEndianNulls++;
+      if (bytes[index] == 0) bigEndianNulls++;
+    }
+    final samplePairs = sampleLength ~/ 2;
+    if (samplePairs > 0 && littleEndianNulls > samplePairs ~/ 2) {
+      return _decodeUtf16(bytes, littleEndian: true);
+    }
+    if (samplePairs > 0 && bigEndianNulls > samplePairs ~/ 2) {
+      return _decodeUtf16(bytes, littleEndian: false);
+    }
+
+    try {
+      return utf8.decode(bytes);
+    } on FormatException {
+      return latin1.decode(bytes);
+    }
+  }
+
+  static String _decodeUtf16(List<int> bytes, {required bool littleEndian, int offset = 0}) {
+    final codeUnits = <int>[];
+    for (var index = offset; index + 1 < bytes.length; index += 2) {
+      codeUnits.add(
+        littleEndian ? bytes[index] | (bytes[index + 1] << 8) : (bytes[index] << 8) | bytes[index + 1],
+      );
+    }
+    return String.fromCharCodes(codeUnits);
+  }
+
   static List<SolarRow> parse(String source) {
     final lines = source.replaceAll('\r', '').split('\n');
     final pairs = <(String, String)>[];
     for (var index = 0; index + 1 < lines.length; index += 2) {
-      pairs.add((lines[index].trim(), lines[index + 1].trim()));
+      final code = lines[index].replaceFirst('\uFEFF', '').trim();
+      pairs.add((code, lines[index + 1].trim()));
     }
+
     final entities = <_DxfPoint>[];
     var insideEntities = false;
-    for (var index = 0; index < pairs.length; index++) {
+    var index = 0;
+    while (index < pairs.length) {
       final (code, value) = pairs[index];
       if (code == '2' && value == 'ENTITIES') insideEntities = true;
       if (insideEntities && code == '0' && value == 'ENDSEC') break;
-      if (!insideEntities || code != '0' || (value != 'LWPOLYLINE' && value != 'INSERT')) continue;
+      if (!insideEntities || code != '0') {
+        index++;
+        continue;
+      }
+
       final type = value;
-      final data = <(String, String)>[];
       index++;
+      final data = <(String, String)>[];
       while (index < pairs.length && pairs[index].$1 != '0') {
         data.add(pairs[index]);
         index++;
       }
-      index--;
+
       if (type == 'INSERT') {
         final x = _firstNumber(data, '10');
         final y = _firstNumber(data, '20');
         if (x != null && y != null) entities.add(_DxfPoint(x, y));
-        continue;
-      }
-      final flags = (_firstNumber(data, '70') ?? 0).toInt();
-      final points = <(double, double)>[];
-      for (var pointIndex = 0; pointIndex < data.length; pointIndex++) {
-        if (data[pointIndex].$1 != '10') continue;
-        final x = double.tryParse(data[pointIndex].$2);
-        double? y;
-        for (var next = pointIndex + 1; next < data.length && data[next].$1 != '10'; next++) {
-          if (data[next].$1 == '20') {
-            y = double.tryParse(data[next].$2);
-            break;
+      } else if (type == 'LWPOLYLINE') {
+        final flags = (_firstNumber(data, '70') ?? 0).toInt();
+        _addRectangle(entities, _polylinePoints(data), closed: (flags & 1) != 0);
+      } else if (type == 'POLYLINE') {
+        final flags = (_firstNumber(data, '70') ?? 0).toInt();
+        final points = <(double, double)>[];
+        while (index < pairs.length && pairs[index] == ('0', 'VERTEX')) {
+          index++;
+          final vertexData = <(String, String)>[];
+          while (index < pairs.length && pairs[index].$1 != '0') {
+            vertexData.add(pairs[index]);
+            index++;
+          }
+          final x = _firstNumber(vertexData, '10');
+          final y = _firstNumber(vertexData, '20');
+          if (x != null && y != null) points.add((x, y));
+        }
+        if (index < pairs.length && pairs[index] == ('0', 'SEQEND')) {
+          index++;
+          while (index < pairs.length && pairs[index].$1 != '0') {
+            index++;
           }
         }
-        if (x != null && y != null) points.add((x, y));
-      }
-      final uniqueX = points.map((point) => point.$1.toStringAsFixed(3)).toSet();
-      final uniqueY = points.map((point) => point.$2.toStringAsFixed(3)).toSet();
-      if ((flags & 1) != 0 && points.length == 4 && uniqueX.length == 2 && uniqueY.length == 2) {
-        final ys = points.map((point) => point.$2).toList();
-        entities.add(
-          _DxfPoint(
-            points.fold<double>(0, (sum, point) => sum + point.$1) / points.length,
-            ys.reduce((a, b) => a + b) / ys.length,
-            height: ys.reduce((a, b) => a > b ? a : b) - ys.reduce((a, b) => a < b ? a : b),
-          ),
-        );
+        _addRectangle(entities, points, closed: (flags & 1) != 0);
+      } else if (type == 'SOLID' || type == '3DFACE') {
+        const coordinateCodes = <(String, String)>[
+          ('10', '20'),
+          ('11', '21'),
+          ('12', '22'),
+          ('13', '23'),
+        ];
+        final points = <(double, double)>[];
+        for (final (xCode, yCode) in coordinateCodes) {
+          final x = _firstNumber(data, xCode);
+          final y = _firstNumber(data, yCode);
+          if (x != null && y != null) points.add((x, y));
+        }
+        _addRectangle(entities, points, closed: true);
       }
     }
+
     final rectangles = entities.where((point) => point.height > 0).toList();
     return _groupPoints(rectangles.isNotEmpty ? rectangles : entities);
+  }
+
+  static List<(double, double)> _polylinePoints(List<(String, String)> data) {
+    final points = <(double, double)>[];
+    for (var index = 0; index < data.length; index++) {
+      if (data[index].$1 != '10') continue;
+      final x = double.tryParse(data[index].$2);
+      double? y;
+      for (var next = index + 1; next < data.length && data[next].$1 != '10'; next++) {
+        if (data[next].$1 == '20') {
+          y = double.tryParse(data[next].$2);
+          break;
+        }
+      }
+      if (x != null && y != null) points.add((x, y));
+    }
+    return points;
+  }
+
+  static void _addRectangle(
+    List<_DxfPoint> entities,
+    List<(double, double)> points, {
+    required bool closed,
+  }) {
+    if (!closed) return;
+    final pointKeys = points.map((point) => '${point.$1.toStringAsFixed(3)},${point.$2.toStringAsFixed(3)}').toSet();
+    final uniqueX = points.map((point) => point.$1.toStringAsFixed(3)).toSet();
+    final uniqueY = points.map((point) => point.$2.toStringAsFixed(3)).toSet();
+    if (pointKeys.length != 4 || uniqueX.length != 2 || uniqueY.length != 2) return;
+    for (final x in uniqueX) {
+      for (final y in uniqueY) {
+        if (!pointKeys.contains('$x,$y')) return;
+      }
+    }
+    final xs = points.map((point) => point.$1).toList();
+    final ys = points.map((point) => point.$2).toList();
+    final minX = xs.reduce((a, b) => a < b ? a : b);
+    final maxX = xs.reduce((a, b) => a > b ? a : b);
+    final minY = ys.reduce((a, b) => a < b ? a : b);
+    final maxY = ys.reduce((a, b) => a > b ? a : b);
+    entities.add(_DxfPoint((minX + maxX) / 2, (minY + maxY) / 2, height: maxY - minY));
   }
 
   static double? _firstNumber(List<(String, String)> data, String code) {

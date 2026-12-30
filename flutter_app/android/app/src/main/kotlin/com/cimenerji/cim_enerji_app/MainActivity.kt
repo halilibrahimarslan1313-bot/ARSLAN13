@@ -1,5 +1,76 @@
 package com.cimenerji.cim_enerji_app
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 
-class MainActivity : FlutterActivity()
+class MainActivity : FlutterActivity() {
+    private val channelName = "com.cimenerji.cim_enerji_app/cad_import"
+    private var cadChannel: MethodChannel? = null
+    private var pendingCadFile: Map<String, Any?>? = null
+    private var dartReady = false
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        cadChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                if (call.method == "takePendingCadFile") {
+                    val pending = pendingCadFile
+                    pendingCadFile = null
+                    dartReady = true
+                    result.success(pending)
+                } else {
+                    result.notImplemented()
+                }
+            }
+        }
+        handleCadIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleCadIntent(intent)
+    }
+
+    private fun handleCadIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        val name = displayName(uri)
+        val extension = name.substringAfterLast('.', "").lowercase()
+        if (extension !in setOf("dxf", "dwg", "dwf")) return
+
+        val payload = mutableMapOf<String, Any?>(
+            "name" to name,
+            "extension" to extension,
+        )
+        if (extension == "dxf") {
+            try {
+                payload["bytes"] = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("Dosya içeriği açılamadı.")
+            } catch (error: Exception) {
+                payload["error"] = "Dosyalar uygulamasından DXF okunamadı: ${error.message}"
+            }
+        }
+
+        if (dartReady) {
+            cadChannel?.invokeMethod("openCadFile", payload)
+        } else {
+            pendingCadFile = payload
+        }
+    }
+
+    private fun displayName(uri: Uri): String {
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "drawing"
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0) name = cursor.getString(nameIndex) ?: name
+            }
+        }
+        return name
+    }
+}
