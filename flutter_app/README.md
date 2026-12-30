@@ -21,7 +21,7 @@ Telefonu `ESP32_Ustoz_AP` ağına bağla. Uygulama varsayılan `http://192.168.4
 - `POST /api/v1/commands`: `{"command":"forward","speed":"medium","leaseMs":5000}`. Komutlar: `stop`, `resume`, `forward`, `reverse`, `left_forward`, `left_reverse`, `right_forward`, `right_reverse`. Hızlar: `max`, `medium`, `low`. Firmware, lease süresi bittiğinde motorları durdurmalıdır.
 - `GET /api/v1/sync?after=<cursor>`: `{"cursor":"...","records":[{"row":1,"panel":4,"status":"fault","temperatureC":71.4,"thermalPngBase64":"..."}]}`. Sıra/panel numaraları 1 tabanlıdır.
 
-Android açık HTTP AP trafiği için `android/app/src/main/AndroidManifest.xml` içinde `<uses-permission android:name="android.permission.INTERNET"/>` ve `<application android:usesCleartextTraffic="true">` gerekir. Wi-Fi SSID taraması/katılımı Android ayarlarından yapılır; uygulama API isteği başarılı olunca bağlantıyı gösterir. DWG algılanır; çizimi işlemek için DXF olarak dışa aktarılmalıdır.
+Android açık HTTP AP trafiği için `android/app/src/main/AndroidManifest.xml` içinde `<uses-permission android:name="android.permission.INTERNET"/>` ve `<application android:usesCleartextTraffic="true">` gerekir. Wi-Fi SSID taraması/katılımı Android ayarlarından yapılır; uygulama API isteği başarılı olunca bağlantıyı gösterir. Dosya seçicisinde DXF, DWG ve DWF algılanır; harita oluşturma çevrimdışı olarak DXF üzerinden yapılır. DWG/DWF dosyalarını dışarıya göndermeden uyumlu bir CAD programında DXF olarak dışa aktarın.
 
 ## Test
 

@@ -139,12 +139,20 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
     try {
       final files = await FilePicker.pickFiles(
         type: FileType.custom,
-        allowedExtensions: const ['dxf', 'dwg'],
+        allowedExtensions: const ['dxf', 'dwg', 'dwf'],
       );
       if (files.isEmpty) return;
       final file = files.first;
-      if (file.extension?.toLowerCase() == 'dwg') {
-        _showMessage('DWG algılandı. Haritayı okuyabilmek için AutoCAD’den DXF olarak dışa aktar.');
+      final nameParts = file.name.split('.');
+      final extension = (file.extension ?? (nameParts.length > 1 ? nameParts.last : '')).toLowerCase();
+      if (extension == 'dwg' || extension == 'dwf') {
+        _showMessage(
+          '${extension.toUpperCase()} dosyası algılandı. Çizimi telefonda tutarak, uyumlu bir CAD programında DXF olarak dışa aktar ve yeniden seç.',
+        );
+        return;
+      }
+      if (extension != 'dxf') {
+        _showMessage('Desteklenen dosya türleri: DXF, DWG ve DWF. Harita için DWG/DWF dosyalarını DXF olarak dışa aktar.');
         return;
       }
       final bytes = await file.xFile.readAsBytes();
@@ -625,7 +633,7 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
                   const Text('Saha haritası yüklenmedi', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 8),
                   const Text(
-                    'Başlamak için dışarıdan bir AutoCAD DXF dosyası seç. Dosya yüklenene kadar harita görünmez.',
+                    'Başlamak için Dosyalar’dan bir DXF seç. DWG ve DWF tanınır; harita için önce DXF olarak dışa aktarılmalıdır.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: _muted),
                   ),
