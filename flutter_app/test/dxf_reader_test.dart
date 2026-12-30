@@ -230,6 +230,107 @@ EOF
     expect(rows.map((row) => row.panelCount), [2, 1]);
   });
 
+  test('MASALAR ve PANELLER LINE çizgilerinden panel satırlarını çıkarır', () {
+    const dxf = '''
+0
+SECTION
+2
+ENTITIES
+0
+LINE
+8
+MASALAR
+10
+0
+20
+0
+11
+4
+21
+0
+0
+LINE
+8
+MASALAR
+10
+4
+20
+0
+11
+4
+21
+4
+0
+LINE
+8
+MASALAR
+10
+4
+20
+4
+11
+0
+21
+4
+0
+LINE
+8
+MASALAR
+10
+0
+20
+4
+11
+0
+21
+0
+0
+LINE
+8
+PANELLER
+10
+1
+20
+0
+11
+1
+21
+4
+0
+LINE
+8
+PANELLER
+10
+2
+20
+0
+11
+2
+21
+4
+0
+LINE
+8
+PANELLER
+10
+0
+20
+2
+11
+4
+21
+2
+0
+ENDSEC
+0
+EOF
+''';
+
+    final rows = DxfReader.parse(dxf);
+
+    expect(rows.map((row) => row.panelCount), [3, 3]);
+  });
+
   test('UTF-16 DXF is decoded before parsing', () {
     const dxf = '0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n';
     final bytes = <int>[0xFF, 0xFE];

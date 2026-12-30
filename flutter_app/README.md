@@ -23,7 +23,7 @@ Telefonu `ESP32_Ustoz_AP` ağına bağla. Uygulama varsayılan `http://192.168.4
 
 Android’de DXF dosyasına Dosyalar’dan dokunup CİM Enerji ile açabilir veya uygulamadaki Dosya Seç düğmesini kullanabilirsiniz. DXF, ASCII ve UTF-16 kodlamalarıyla okunur; DWG/DWF tanınır ancak çizim çevrimdışı olarak DXF’e dönüştürülmeden haritaya çevrilmez. Android açık HTTP AP trafiği için `android/app/src/main/AndroidManifest.xml` içinde `<uses-permission android:name="android.permission.INTERNET"/>` ve `<application android:usesCleartextTraffic="true">` gerekir. Wi-Fi SSID taraması/katılımı Android ayarlarından yapılır; uygulama API isteği başarılı olunca bağlantıyı gösterir.
 
-DXF okuyucu ASCII ve UTF-16 dosyalarını; kapalı dikdörtgen `LWPOLYLINE`, `POLYLINE`, `SOLID`, `3DFACE` ve panel konumları için `INSERT` nesnelerini destekler. Dosya seçildiğinde satır ve panel sayısı hesaplanır; okunamayan çizimlerde uygulama nedenini ekranda bildirir.
+DXF okuyucu ASCII ve UTF-16 dosyalarını; kapalı dikdörtgen `LWPOLYLINE`, `POLYLINE`, `SOLID`, `3DFACE`, panel konumları için `INSERT` ve `MASALAR`/`PANELLER` katmanlarındaki LINE tabanlı masa/panel ızgaralarını destekler. Dosya seçildiğinde satır ve panel sayısı hesaplanır; okunamayan çizimlerde uygulama nedenini ekranda bildirir.
 
 ## Test
 

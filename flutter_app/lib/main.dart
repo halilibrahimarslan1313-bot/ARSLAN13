@@ -237,7 +237,7 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
       final parsedRows = await compute(DxfReader.parse, text);
       if (parsedRows.isEmpty) {
         await _showImportError(
-          'Dosya açıldı ancak panel geometrisi bulunamadı. DXF’de panel sıraları kapalı LWPOLYLINE/POLYLINE, SOLID veya INSERT nesneleri olarak bulunmalıdır. AutoCAD’de ASCII DXF olarak dışa aktarıp tekrar deneyin.',
+          'Dosya açıldı ancak panel geometrisi bulunamadı. DXF’de panel çizgileri kapalı LWPOLYLINE/POLYLINE, SOLID, INSERT veya MASALAR/PANELLER katmanlarında LINE ızgarası olarak bulunmalıdır. AutoCAD’de ASCII DXF olarak dışa aktarıp tekrar deneyin.',
         );
         return;
       }
@@ -1171,6 +1171,23 @@ class _DxfPoint {
   final double height;
 }
 
+class _DxfLine {
+  const _DxfLine(this.layer, this.x1, this.y1, this.x2, this.y2);
+  final String layer;
+  final double x1;
+  final double y1;
+  final double x2;
+  final double y2;
+}
+
+class _DxfRect {
+  const _DxfRect(this.minX, this.minY, this.maxX, this.maxY);
+  final double minX;
+  final double minY;
+  final double maxX;
+  final double maxY;
+}
+
 class DxfReader {
   static String decode(List<int> bytes) {
     const binarySignature = 'AutoCAD Binary DXF';
@@ -1227,6 +1244,7 @@ class DxfReader {
     }
 
     final entities = <_DxfPoint>[];
+    final linesInDrawing = <_DxfLine>[];
     var insideEntities = false;
     var index = 0;
     while (index < pairs.length) {
@@ -1246,7 +1264,16 @@ class DxfReader {
         index++;
       }
 
-      if (type == 'INSERT') {
+      if (type == 'LINE') {
+        final layer = _firstValue(data, '8')?.toUpperCase() ?? '';
+        final x1 = _firstNumber(data, '10');
+        final y1 = _firstNumber(data, '20');
+        final x2 = _firstNumber(data, '11');
+        final y2 = _firstNumber(data, '21');
+        if (x1 != null && y1 != null && x2 != null && y2 != null) {
+          linesInDrawing.add(_DxfLine(layer, x1, y1, x2, y2));
+        }
+      } else if (type == 'INSERT') {
         final x = _firstNumber(data, '10');
         final y = _firstNumber(data, '20');
         if (x != null && y != null) entities.add(_DxfPoint(x, y));
@@ -1291,9 +1318,97 @@ class DxfReader {
       }
     }
 
+    final tableRows = _rowsFromLineTables(linesInDrawing);
+    if (tableRows.isNotEmpty) return tableRows;
+
     final rectangles = entities.where((point) => point.height > 0).toList();
     return _groupPoints(rectangles.isNotEmpty ? rectangles : entities);
   }
+
+  static List<SolarRow> _rowsFromLineTables(List<_DxfLine> lines) {
+    final tableLines = lines.where((line) => line.layer == 'MASALAR').toList();
+    final panelLines = lines.where((line) => line.layer == 'PANELLER').toList();
+    final tables = _findTableRectangles(tableLines);
+    if (tables.isEmpty) return [];
+
+    final panelCountsByY = <double, int>{};
+    for (final table in tables) {
+      final verticalDividers = <double>{};
+      final horizontalDividers = <double>{};
+      for (final line in panelLines) {
+        if ((line.x1 - line.x2).abs() <= .001 &&
+            ((line.y1 < line.y2 ? line.y1 : line.y2) - table.minY).abs() <= .002 &&
+            ((line.y1 > line.y2 ? line.y1 : line.y2) - table.maxY).abs() <= .002 &&
+            line.x1 > table.minX + .001 &&
+            line.x1 < table.maxX - .001) {
+          verticalDividers.add(_roundedCoordinate(line.x1));
+        } else if ((line.y1 - line.y2).abs() <= .001 &&
+            ((line.x1 < line.x2 ? line.x1 : line.x2) - table.minX).abs() <= .002 &&
+            ((line.x1 > line.x2 ? line.x1 : line.x2) - table.maxX).abs() <= .002 &&
+            line.y1 > table.minY + .001 &&
+            line.y1 < table.maxY - .001) {
+          horizontalDividers.add(_roundedCoordinate(line.y1));
+        }
+      }
+
+      final panelColumns = verticalDividers.length + 1;
+      final sortedHorizontalDividers = horizontalDividers.toList()..sort();
+      final bandBounds = <double>[
+        table.minY,
+        ...sortedHorizontalDividers,
+        table.maxY,
+      ];
+      for (var index = 0; index + 1 < bandBounds.length; index++) {
+        final rowY = _roundedCoordinate((bandBounds[index] + bandBounds[index + 1]) / 2);
+        panelCountsByY.update(rowY, (count) => count + panelColumns, ifAbsent: () => panelColumns);
+      }
+    }
+
+    final rowYs = panelCountsByY.keys.toList()..sort((a, b) => b.compareTo(a));
+    return rowYs.map((y) => SolarRow(panelCountsByY[y]!, y)).toList();
+  }
+
+  static List<_DxfRect> _findTableRectangles(List<_DxfLine> tableLines) {
+    final horizontalYByXBounds = <(double, double), Set<double>>{};
+    final verticalEdges = <(double, double, double)>{};
+    for (final line in tableLines) {
+      if ((line.y1 - line.y2).abs() <= .001 && (line.x1 - line.x2).abs() > .001) {
+        final bounds = (
+          _roundedCoordinate(line.x1 < line.x2 ? line.x1 : line.x2),
+          _roundedCoordinate(line.x1 > line.x2 ? line.x1 : line.x2),
+        );
+        horizontalYByXBounds.putIfAbsent(bounds, () => <double>{}).add(_roundedCoordinate(line.y1));
+      } else if ((line.x1 - line.x2).abs() <= .001 && (line.y1 - line.y2).abs() > .001) {
+        verticalEdges.add((
+          _roundedCoordinate(line.x1),
+          _roundedCoordinate(line.y1 < line.y2 ? line.y1 : line.y2),
+          _roundedCoordinate(line.y1 > line.y2 ? line.y1 : line.y2),
+        ));
+      }
+    }
+
+    final rectangles = <(double, double, double, double)>{};
+    for (final entry in horizontalYByXBounds.entries) {
+      final ys = entry.value.toList()..sort();
+      for (var lowIndex = 0; lowIndex < ys.length; lowIndex++) {
+        for (var highIndex = lowIndex + 1; highIndex < ys.length; highIndex++) {
+          final minY = ys[lowIndex];
+          final maxY = ys[highIndex];
+          if (!verticalEdges.contains((entry.key.$1, minY, maxY)) ||
+              !verticalEdges.contains((entry.key.$2, minY, maxY))) {
+            continue;
+          }
+          rectangles.add((entry.key.$1, minY, entry.key.$2, maxY));
+        }
+      }
+    }
+
+    return rectangles
+        .map((rect) => _DxfRect(rect.$1, rect.$2, rect.$3, rect.$4))
+        .toList();
+  }
+
+  static double _roundedCoordinate(double value) => double.parse(value.toStringAsFixed(3));
 
   static List<(double, double)> _polylinePoints(List<(String, String)> data) {
     final points = <(double, double)>[];
@@ -1339,6 +1454,13 @@ class DxfReader {
   static double? _firstNumber(List<(String, String)> data, String code) {
     for (final pair in data) {
       if (pair.$1 == code) return double.tryParse(pair.$2);
+    }
+
+    static String? _firstValue(List<(String, String)> data, String code) {
+      for (final pair in data) {
+        if (pair.$1 == code) return pair.$2;
+      }
+      return null;
     }
     return null;
   }
