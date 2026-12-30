@@ -195,10 +195,13 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
         type: FileType.custom,
         allowedExtensions: const ['dxf', 'dwg', 'dwf'],
       );
-      if (files.isEmpty) return;
+      if (files.isEmpty) {
+        await _showImportError('Dosya seçiciden uygulamaya bir dosya gelmedi. DXF’yi Dosyalar’dan tekrar seçmeyi dene.');
+        return;
+      }
       final file = files.first;
       final extension = _cadExtension(file.extension, file.name);
-      final bytes = extension == 'dxf' ? await file.xFile.readAsBytes() : null;
+      final bytes = extension == 'dxf' ? await file.readAsBytes() : null;
       await _loadCadFile(name: file.name, extension: extension, bytes: bytes);
     } catch (error) {
       await _showImportError('Dosya seçimi tamamlanamadı: $error');
@@ -252,7 +255,21 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
         _syncCursor = '';
       });
       await _saveSession();
-      _showMessage('${parsedRows.length} sıra ve $_totalPanels panel yüklendi.');
+      if (mounted) {
+        await showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Harita yüklendi'),
+            content: Text('$name\n${parsedRows.length} sıra · $_totalPanels panel'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('Tamam'),
+              ),
+            ],
+          ),
+        );
+      }
     } catch (error) {
       await _showImportError('DXF dosyası okunamadı: $error');
     } finally {
