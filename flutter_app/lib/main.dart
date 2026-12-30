@@ -883,34 +883,31 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
             ),
           ),
           const SizedBox(width: 10),
-          Row(
-            children: List.generate(row.panelCount, (panelIndex) {
-              final isStart = _startRow == rowIndex && _startPanel == panelIndex;
-              return Padding(
-                padding: const EdgeInsets.only(right: 4),
-                child: Listener(
-                  onPointerDown: (event) => _beginPanelHold(event, rowIndex, panelIndex),
-                  child: GestureDetector(
-                    onTap: () => _openPanel(rowIndex, panelIndex),
-                    child: Container(
-                      width: 42,
-                      height: 52,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: switch (row.status[panelIndex]) {
-                          'fault' => const Color(0xFFB83844),
-                          'scanned' => const Color(0xFF21865B),
-                          _ => const Color(0xFF1D2B40),
-                        },
-                        border: Border.all(color: isStart ? _gold : _border, width: isStart ? 2 : 1),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text('${panelIndex + 1}', style: const TextStyle(fontSize: 11)),
-                    ),
-                  ),
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (details) {
+              final x = details.localPosition.dx;
+              final panelIndex = (x / 46).floor();
+              if (panelIndex < row.panelCount && x - panelIndex * 46 <= 42) {
+                _openPanel(rowIndex, panelIndex);
+              }
+            },
+            child: Listener(
+              onPointerDown: (event) {
+                final x = event.localPosition.dx;
+                final panelIndex = (x / 46).floor();
+                if (panelIndex < row.panelCount && x - panelIndex * 46 <= 42) {
+                  _beginPanelHold(event, rowIndex, panelIndex);
+                }
+              },
+              child: CustomPaint(
+                size: Size(row.panelCount * 46.0 - 4, 52),
+                painter: _SolarPanelsPainter(
+                  row: row,
+                  startPanel: _startRow == rowIndex ? _startPanel : null,
                 ),
-              );
-            }),
+              ),
+            ),
           ),
           const SizedBox(width: 8),
           if (_startRow == rowIndex)
@@ -1533,6 +1530,43 @@ class _Legend extends StatelessWidget {
           Text(label, style: const TextStyle(color: _muted, fontSize: 11)),
         ],
       );
+}
+
+class _SolarPanelsPainter extends CustomPainter {
+  const _SolarPanelsPainter({required this.row, required this.startPanel});
+
+  final SolarRow row;
+  final int? startPanel;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final fill = Paint();
+    final border = Paint()..style = PaintingStyle.stroke;
+    for (var index = 0; index < row.panelCount; index++) {
+      fill.color = switch (row.status[index]) {
+        'fault' => const Color(0xFFB83844),
+        'scanned' => const Color(0xFF21865B),
+        _ => const Color(0xFF1D2B40),
+      };
+      final rect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(index * 46.0, 0, 42, 52),
+        const Radius.circular(6),
+      );
+      canvas.drawRRect(rect, fill);
+      border
+        ..color = startPanel == index ? _gold : _border
+        ..strokeWidth = startPanel == index ? 2 : 1;
+      canvas.drawRRect(rect, border);
+      final label = TextPainter(
+        text: TextSpan(text: '${index + 1}', style: const TextStyle(color: Colors.white, fontSize: 11)),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      label.paint(canvas, Offset(index * 46.0 + (42 - label.width) / 2, (52 - label.height) / 2));
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SolarPanelsPainter oldDelegate) => true;
 }
 
 class _MiniStat extends StatelessWidget {
