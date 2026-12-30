@@ -1455,12 +1455,12 @@ class DxfReader {
     for (final pair in data) {
       if (pair.$1 == code) return double.tryParse(pair.$2);
     }
+    return null;
+  }
 
-    static String? _firstValue(List<(String, String)> data, String code) {
-      for (final pair in data) {
-        if (pair.$1 == code) return pair.$2;
-      }
-      return null;
+  static String? _firstValue(List<(String, String)> data, String code) {
+    for (final pair in data) {
+      if (pair.$1 == code) return pair.$2;
     }
     return null;
   }
