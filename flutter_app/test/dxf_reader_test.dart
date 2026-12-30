@@ -291,11 +291,11 @@ PANELLER
 10
 1
 20
-0
+-0.001
 11
 1
 21
-4
+4.001
 0
 LINE
 8
@@ -331,7 +331,7 @@ EOF
     expect(rows.map((row) => row.panelCount), [3, 3]);
   });
 
-  test('5 MW ölçüsündeki LINE tabanlı saha 50 sıra ve 10.000 panel üretir', () {
+  test('100.000 panelli LINE tabanlı sahayı hızlıca satırlara ayırır', () {
     final dxf = StringBuffer('0\nSECTION\n2\nENTITIES\n');
     void addLine(String layer, double x1, double y1, double x2, double y2) {
       dxf
@@ -339,7 +339,7 @@ EOF
         ..write('10\n$x1\n20\n$y1\n11\n$x2\n21\n$y2\n');
     }
 
-    for (var rowBand = 0; rowBand < 25; rowBand++) {
+    for (var rowBand = 0; rowBand < 250; rowBand++) {
       for (var tableColumn = 0; tableColumn < 10; tableColumn++) {
         final minX = tableColumn * 30.0;
         final minY = rowBand * 10.0;
@@ -357,11 +357,14 @@ EOF
     }
     dxf.write('0\nENDSEC\n0\nEOF\n');
 
-    final rows = DxfReader.parse(dxf.toString());
+    final drawing = DxfReader.parseDrawing(dxf.toString());
+    final rows = drawing.rows;
 
-    expect(rows, hasLength(50));
+    expect(drawing.tableCount, 2500);
+    expect(rows, hasLength(500));
     expect(rows.map((row) => row.panelCount), everyElement(200));
-    expect(rows.fold<int>(0, (total, row) => total + row.panelCount), 10000);
+    expect(rows.map((row) => row.tableCount), everyElement(10));
+    expect(rows.fold<int>(0, (total, row) => total + row.panelCount), 100000);
   });
 
   test('UTF-16 DXF is decoded before parsing', () {

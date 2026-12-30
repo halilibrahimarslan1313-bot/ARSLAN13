@@ -49,6 +49,7 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
   int _tableRows = 2;
   int _direction = 1;
   int _tabIndex = 0;
+  int? _detectedTables;
   String _projectName = '';
   String _apiBase = _defaultRobotUrl;
   String _speed = 'medium';
@@ -101,6 +102,7 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
       if (!mounted) return;
       setState(() {
         _projectName = data['projectName'] as String? ?? '';
+        _detectedTables = (data['detectedTables'] as num?)?.toInt();
         _apiBase = data['apiBase'] as String? ?? _defaultRobotUrl;
         _apiController.text = _apiBase;
         _tableRows = ((data['tableRows'] as num?)?.toInt() ?? 2).clamp(1, 4).toInt();
@@ -122,6 +124,7 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
   Future<void> _saveSession() async {
     final payload = <String, Object?>{
       'projectName': _projectName,
+      'detectedTables': _detectedTables,
       'apiBase': _apiBase,
       'tableRows': _tableRows,
       'startRow': _startRow,
@@ -163,6 +166,10 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
   }
 
   Future<void> _handleCadMethodCall(MethodCall call) async {
+    if (call.method == 'cadImportStarted') {
+      if (mounted) setState(() => _loadingCadFile = true);
+      return;
+    }
     if (call.method != 'openCadFile' || call.arguments is! Map) return;
     await _openCadPayload(Map<String, dynamic>.from(call.arguments as Map));
   }
@@ -181,12 +188,18 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
     final extension = payload['extension'] as String?;
     final error = payload['error'] as String?;
     if (error != null) {
+      if (mounted && _loadingCadFile) setState(() => _loadingCadFile = false);
       await _showImportError(error);
       return;
     }
     final rawBytes = payload['bytes'];
     final bytes = rawBytes is List<int> ? rawBytes : null;
-    await _loadCadFile(name: name, extension: extension, bytes: bytes);
+    await _loadCadFile(
+      name: name,
+      extension: extension,
+      bytes: bytes,
+      filePath: payload['path'] as String?,
+    );
   }
 
   Future<void> _pickCadFile() async {
@@ -201,8 +214,13 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
       }
       final file = files.first;
       final extension = _cadExtension(file.extension, file.name);
-      final bytes = extension == 'dxf' ? await file.readAsBytes() : null;
-      await _loadCadFile(name: file.name, extension: extension, bytes: bytes);
+      if (mounted) setState(() => _loadingCadFile = true);
+      try {
+        final bytes = extension == 'dxf' ? await file.readAsBytes() : null;
+        await _loadCadFile(name: file.name, extension: extension, bytes: bytes);
+      } finally {
+        if (mounted && _loadingCadFile) setState(() => _loadingCadFile = false);
+      }
     } catch (error) {
       await _showImportError('Dosya seçimi tamamlanamadı: $error');
     }
@@ -217,6 +235,7 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
     required String name,
     required String? extension,
     required List<int>? bytes,
+    String? filePath,
   }) async {
     final normalizedExtension = _cadExtension(extension, name);
     if (normalizedExtension == 'dwg' || normalizedExtension == 'dwf') {
@@ -229,15 +248,18 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
       await _showImportError('Desteklenen dosya türleri DXF, DWG ve DWF. Harita oluşturmak için DXF seç.');
       return;
     }
-    if (bytes == null) {
+    if (bytes == null && filePath == null) {
       await _showImportError('DXF dosyasının içeriği alınamadı. Dosyalar’dan tekrar seçmeyi dene.');
       return;
     }
 
     setState(() => _loadingCadFile = true);
     try {
-      final text = DxfReader.decode(bytes);
-      final parsedRows = await compute(DxfReader.parse, text);
+      final fileBytes = bytes ?? await File(filePath!).readAsBytes();
+      final transferableBytes =
+          fileBytes is Uint8List ? fileBytes : Uint8List.fromList(fileBytes);
+      final drawing = await compute(DxfReader.parseBytes, transferableBytes);
+      final parsedRows = drawing.rows;
       if (parsedRows.isEmpty) {
         await _showImportError(
           'Dosya açıldı ancak panel geometrisi bulunamadı. DXF’de panel çizgileri kapalı LWPOLYLINE/POLYLINE, SOLID, INSERT veya MASALAR/PANELLER katmanlarında LINE ızgarası olarak bulunmalıdır. AutoCAD’de ASCII DXF olarak dışa aktarıp tekrar deneyin.',
@@ -249,6 +271,7 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
           ..clear()
           ..addAll(parsedRows);
         _projectName = name;
+        _detectedTables = drawing.tableCount;
         _selectedRow = null;
         _startRow = null;
         _startPanel = null;
@@ -260,7 +283,32 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
           context: context,
           builder: (dialogContext) => AlertDialog(
             title: const Text('Harita yüklendi'),
-            content: Text('$name\n${parsedRows.length} sıra · $_totalPanels panel'),
+            content: SizedBox(
+              width: double.maxFinite,
+              height: 360,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('$name\n${_detectedTables == null ? '' : '$_detectedTables masa · '}${parsedRows.length} sıra · $_totalPanels panel'),
+                  const SizedBox(height: 12),
+                  const Text('Her sıradaki panel sayısı'),
+                  const SizedBox(height: 6),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: parsedRows.length,
+                      itemBuilder: (context, index) {
+                        final row = parsedRows[index];
+                        return Text(
+                          _detectedTables == null
+                              ? '${index + 1}. sıra: ${row.panelCount} panel'
+                              : '${index + 1}. sıra: ${row.panelCount} panel · ${row.tableCount} masa',
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(dialogContext).pop(),
@@ -274,6 +322,13 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
       await _showImportError('DXF dosyası okunamadı: $error');
     } finally {
       if (mounted && _loadingCadFile) setState(() => _loadingCadFile = false);
+      if (filePath != null) {
+        try {
+          await File(filePath).delete();
+        } on FileSystemException catch (error) {
+          if (mounted) _showMessage('Geçici DXF dosyası silinemedi: $error');
+        }
+      }
     }
   }
 
@@ -291,6 +346,15 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
         table: index ~/ _tableRows + 1,
         row: index % _tableRows + 1,
       );
+
+  String _rowDescription(int index) {
+    final row = _rows[index];
+    if (_detectedTables != null) {
+      return '${row.tableCount} masa · ${index + 1}. sıra';
+    }
+    final location = _tableAndRow(index);
+    return '${location.table}. Masa · ${location.row}. Sıra';
+  }
 
   Uri _endpoint(String path) {
     final base = _apiBase.trim().replaceFirst(RegExp(r'/+$'), '');
@@ -547,12 +611,11 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
     final row = _rows[rowIndex];
     final status = row.status[panelIndex];
     final temperature = row.temperatureC[panelIndex];
-    final location = _tableAndRow(rowIndex);
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: _surface,
-        title: Text('${location.table}. Masa · ${location.row}. Sıra · ${panelIndex + 1}. Panel'),
+        title: Text('${_rowDescription(rowIndex)} · ${panelIndex + 1}. Panel'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -689,6 +752,11 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
               title: const Text('✦  CİM ENERJİ', style: TextStyle(fontWeight: FontWeight.w800)),
               actions: [
                 Padding(padding: const EdgeInsets.symmetric(horizontal: 10), child: _statusPill()),
+                if (_loadingCadFile)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 8),
+                    child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                  ),
                 IconButton(
                   tooltip: 'AutoCAD dosyası yükle',
                   onPressed: _pickCadFile,
@@ -765,20 +833,24 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(_projectName, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold)),
-                      Text('${_rows.length} sıra · $_totalPanels panel', style: const TextStyle(color: _muted, fontSize: 12)),
+                      Text(
+                        '${_detectedTables == null ? '' : '$_detectedTables masa · '}${_rows.length} sıra · $_totalPanels panel',
+                        style: const TextStyle(color: _muted, fontSize: 12),
+                      ),
                     ],
                   ),
                 ),
-                DropdownButton<int>(
-                  value: _tableRows,
-                  dropdownColor: _surfaceRaised,
-                  items: List.generate(4, (index) => DropdownMenuItem(value: index + 1, child: Text('${index + 1} sıra/masa'))),
-                  onChanged: (value) {
-                    if (value == null) return;
-                    setState(() => _tableRows = value);
-                    unawaited(_saveSession());
-                  },
-                ),
+                if (_detectedTables == null)
+                  DropdownButton<int>(
+                    value: _tableRows,
+                    dropdownColor: _surfaceRaised,
+                    items: List.generate(4, (index) => DropdownMenuItem(value: index + 1, child: Text('${index + 1} sıra/masa'))),
+                    onChanged: (value) {
+                      if (value == null) return;
+                      setState(() => _tableRows = value);
+                      unawaited(_saveSession());
+                    },
+                  ),
                 IconButton(onPressed: _pickCadFile, icon: const Icon(Icons.swap_horiz), tooltip: 'Dosyayı değiştir'),
               ],
             ),
@@ -823,7 +895,7 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
                   child: Text(
                     _selectedRow == null
                         ? 'Bir sıraya dokun: panel sayısı görüntülensin.'
-                        : '${_tableAndRow(_selectedRow!).table}. Masa · ${_tableAndRow(_selectedRow!).row}. Sıra · ${_rows[_selectedRow!].panelCount} panel',
+                        : '${_rowDescription(_selectedRow!)} · ${_rows[_selectedRow!].panelCount} panel',
                     style: const TextStyle(color: _muted, fontSize: 12),
                   ),
                 ),
@@ -863,7 +935,6 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
 
   Widget _buildSolarRow(int rowIndex) {
     final row = _rows[rowIndex];
-    final location = _tableAndRow(rowIndex);
     return Padding(
       padding: const EdgeInsets.only(bottom: 20),
       child: Row(
@@ -876,8 +947,14 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Text('${location.table}. Masa', style: const TextStyle(fontWeight: FontWeight.bold)),
-                  Text('${location.row}. Sıra · ${row.panelCount} panel', style: const TextStyle(color: _muted, fontSize: 11)),
+                  Text(
+                    _detectedTables == null ? '${_tableAndRow(rowIndex).table}. Masa' : '${row.tableCount} masa',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  Text(
+                    '${_detectedTables == null ? _tableAndRow(rowIndex).row : rowIndex + 1}. Sıra · ${row.panelCount} panel',
+                    style: const TextStyle(color: _muted, fontSize: 11),
+                  ),
                 ],
               ),
             ),
@@ -888,15 +965,16 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
             onTapUp: (details) {
               final x = details.localPosition.dx;
               final panelIndex = (x / 46).floor();
-              if (panelIndex < row.panelCount && x - panelIndex * 46 <= 42) {
+              if (panelIndex >= 0 && panelIndex < row.panelCount && x - panelIndex * 46 <= 42) {
                 _openPanel(rowIndex, panelIndex);
               }
             },
             child: Listener(
+              behavior: HitTestBehavior.opaque,
               onPointerDown: (event) {
                 final x = event.localPosition.dx;
                 final panelIndex = (x / 46).floor();
-                if (panelIndex < row.panelCount && x - panelIndex * 46 <= 42) {
+                if (panelIndex >= 0 && panelIndex < row.panelCount && x - panelIndex * 46 <= 42) {
                   _beginPanelHold(event, rowIndex, panelIndex);
                 }
               },
@@ -905,6 +983,7 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
                 painter: _SolarPanelsPainter(
                   row: row,
                   startPanel: _startRow == rowIndex ? _startPanel : null,
+                  showPanelNumbers: _totalPanels <= 25000,
                 ),
               ),
             ),
@@ -1136,16 +1215,17 @@ class _CimEnerjiAppState extends State<CimEnerjiApp> {
 }
 
 class SolarRow {
-  SolarRow(this.panelCount, this.y)
+  SolarRow(this.panelCount, this.y, {this.tableCount = 1})
       : status = List<String>.filled(panelCount, 'pending'),
         temperatureC = List<double?>.filled(panelCount, null),
         thermalPng = List<Uint8List?>.filled(panelCount, null);
 
-  SolarRow._(this.panelCount, this.y, this.status, this.temperatureC)
+  SolarRow._(this.panelCount, this.y, this.tableCount, this.status, this.temperatureC)
       : thermalPng = List<Uint8List?>.filled(panelCount, null);
 
   final int panelCount;
   final double y;
+  final int tableCount;
   final List<String> status;
   final List<double?> temperatureC;
   final List<Uint8List?> thermalPng;
@@ -1153,13 +1233,14 @@ class SolarRow {
   Map<String, Object?> toJson() => {
         'panelCount': panelCount,
         'y': y,
+        'tableCount': tableCount,
         'status': status,
         'temperatureC': temperatureC,
       };
 
   factory SolarRow.fromJson(Map<String, dynamic> json) {
     final count = (json['panelCount'] as num).toInt();
-    if (count < 1 || count > 10000) throw const FormatException('Geçersiz panel adedi.');
+    if (count < 1 || count > 100000) throw const FormatException('Geçersiz panel adedi.');
     final statuses = (json['status'] as List? ?? const [])
         .map((value) => const {'fault', 'scanned', 'pending'}.contains(value) ? value as String : 'pending')
         .take(count)
@@ -1174,8 +1255,17 @@ class SolarRow {
     while (temperatures.length < count) {
       temperatures.add(null);
     }
-    return SolarRow._(count, (json['y'] as num?)?.toDouble() ?? 0, statuses, temperatures);
+    final tableCount = (json['tableCount'] as num?)?.toInt() ?? 1;
+    if (tableCount < 1) throw const FormatException('Geçersiz masa adedi.');
+    return SolarRow._(count, (json['y'] as num?)?.toDouble() ?? 0, tableCount, statuses, temperatures);
   }
+}
+
+class DxfDrawing {
+  const DxfDrawing({required this.rows, this.tableCount});
+
+  final List<SolarRow> rows;
+  final int? tableCount;
 }
 
 class _DxfPoint {
@@ -1249,7 +1339,11 @@ class DxfReader {
     return String.fromCharCodes(codeUnits);
   }
 
-  static List<SolarRow> parse(String source) {
+  static DxfDrawing parseBytes(List<int> bytes) => parseDrawing(decode(bytes));
+
+  static List<SolarRow> parse(String source) => parseDrawing(source).rows;
+
+  static DxfDrawing parseDrawing(String source) {
     final lines = source.replaceAll('\r', '').split('\n');
     final pairs = <(String, String)>[];
     for (var index = 0; index + 1 < lines.length; index += 2) {
@@ -1333,31 +1427,53 @@ class DxfReader {
     }
 
     final tableRows = _rowsFromLineTables(linesInDrawing);
-    if (tableRows.isNotEmpty) return tableRows;
+    if (tableRows != null) {
+      return DxfDrawing(rows: tableRows.rows, tableCount: tableRows.tableCount);
+    }
 
     final rectangles = entities.where((point) => point.height > 0).toList();
-    return _groupPoints(rectangles.isNotEmpty ? rectangles : entities);
+    return DxfDrawing(rows: _groupPoints(rectangles.isNotEmpty ? rectangles : entities));
   }
 
-  static List<SolarRow> _rowsFromLineTables(List<_DxfLine> lines) {
+  static ({List<SolarRow> rows, int tableCount})? _rowsFromLineTables(List<_DxfLine> lines) {
     final tableLines = lines.where((line) => line.layer == 'MASALAR').toList();
     final panelLines = lines.where((line) => line.layer == 'PANELLER').toList();
     final tables = _findTableRectangles(tableLines);
-    if (tables.isEmpty) return [];
+    if (tables.isEmpty) return null;
+
+    final verticalLinesByYBounds = <(double, double), List<_DxfLine>>{};
+    final horizontalLinesByXBounds = <(double, double), List<_DxfLine>>{};
+    for (final line in panelLines) {
+      if ((line.x1 - line.x2).abs() <= .001 && (line.y1 - line.y2).abs() > .001) {
+        final bounds = (
+          _roundedCoordinate(line.y1 < line.y2 ? line.y1 : line.y2),
+          _roundedCoordinate(line.y1 > line.y2 ? line.y1 : line.y2),
+        );
+        verticalLinesByYBounds.putIfAbsent(bounds, () => []).add(line);
+      } else if ((line.y1 - line.y2).abs() <= .001 && (line.x1 - line.x2).abs() > .001) {
+        final bounds = (
+          _roundedCoordinate(line.x1 < line.x2 ? line.x1 : line.x2),
+          _roundedCoordinate(line.x1 > line.x2 ? line.x1 : line.x2),
+        );
+        horizontalLinesByXBounds.putIfAbsent(bounds, () => []).add(line);
+      }
+    }
 
     final panelCountsByY = <double, int>{};
+    final tableCountsByY = <double, int>{};
     for (final table in tables) {
       final verticalDividers = <double>{};
       final horizontalDividers = <double>{};
-      for (final line in panelLines) {
-        if ((line.x1 - line.x2).abs() <= .001 &&
-            ((line.y1 < line.y2 ? line.y1 : line.y2) - table.minY).abs() <= .002 &&
+      for (final line in _linesNearBounds(verticalLinesByYBounds, table.minY, table.maxY)) {
+        if (((line.y1 < line.y2 ? line.y1 : line.y2) - table.minY).abs() <= .002 &&
             ((line.y1 > line.y2 ? line.y1 : line.y2) - table.maxY).abs() <= .002 &&
             line.x1 > table.minX + .001 &&
             line.x1 < table.maxX - .001) {
           verticalDividers.add(_roundedCoordinate(line.x1));
-        } else if ((line.y1 - line.y2).abs() <= .001 &&
-            ((line.x1 < line.x2 ? line.x1 : line.x2) - table.minX).abs() <= .002 &&
+        }
+      }
+      for (final line in _linesNearBounds(horizontalLinesByXBounds, table.minX, table.maxX)) {
+        if (((line.x1 < line.x2 ? line.x1 : line.x2) - table.minX).abs() <= .002 &&
             ((line.x1 > line.x2 ? line.x1 : line.x2) - table.maxX).abs() <= .002 &&
             line.y1 > table.minY + .001 &&
             line.y1 < table.maxY - .001) {
@@ -1375,11 +1491,33 @@ class DxfReader {
       for (var index = 0; index + 1 < bandBounds.length; index++) {
         final rowY = _roundedCoordinate((bandBounds[index] + bandBounds[index + 1]) / 2);
         panelCountsByY.update(rowY, (count) => count + panelColumns, ifAbsent: () => panelColumns);
+        tableCountsByY.update(rowY, (count) => count + 1, ifAbsent: () => 1);
       }
     }
 
     final rowYs = panelCountsByY.keys.toList()..sort((a, b) => b.compareTo(a));
-    return rowYs.map((y) => SolarRow(panelCountsByY[y]!, y)).toList();
+    return (
+      rows: rowYs
+          .map((y) => SolarRow(panelCountsByY[y]!, y, tableCount: tableCountsByY[y]!))
+          .toList(),
+      tableCount: tables.length,
+    );
+  }
+
+  static Iterable<_DxfLine> _linesNearBounds(
+    Map<(double, double), List<_DxfLine>> linesByBounds,
+    double min,
+    double max,
+  ) sync* {
+    final minKey = (_roundedCoordinate(min) * 1000).round();
+    final maxKey = (_roundedCoordinate(max) * 1000).round();
+    for (var minOffset = -2; minOffset <= 2; minOffset++) {
+      for (var maxOffset = -2; maxOffset <= 2; maxOffset++) {
+        yield* linesByBounds[
+                ((minKey + minOffset) / 1000, (maxKey + maxOffset) / 1000)] ??
+            const <_DxfLine>[];
+      }
+    }
   }
 
   static List<_DxfRect> _findTableRectangles(List<_DxfLine> tableLines) {
@@ -1533,10 +1671,16 @@ class _Legend extends StatelessWidget {
 }
 
 class _SolarPanelsPainter extends CustomPainter {
-  const _SolarPanelsPainter({required this.row, required this.startPanel});
+  const _SolarPanelsPainter({
+    required this.row,
+    required this.startPanel,
+    required this.showPanelNumbers,
+  });
 
   final SolarRow row;
   final int? startPanel;
+  final bool showPanelNumbers;
+  static final _labelPainters = <int, TextPainter>{};
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1557,11 +1701,16 @@ class _SolarPanelsPainter extends CustomPainter {
         ..color = startPanel == index ? _gold : _border
         ..strokeWidth = startPanel == index ? 2 : 1;
       canvas.drawRRect(rect, border);
-      final label = TextPainter(
-        text: TextSpan(text: '${index + 1}', style: const TextStyle(color: Colors.white, fontSize: 11)),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      label.paint(canvas, Offset(index * 46.0 + (42 - label.width) / 2, (52 - label.height) / 2));
+      if (showPanelNumbers) {
+        final label = _labelPainters.putIfAbsent(
+          index + 1,
+          () => TextPainter(
+            text: TextSpan(text: '${index + 1}', style: const TextStyle(color: Colors.white, fontSize: 11)),
+            textDirection: TextDirection.ltr,
+          )..layout(),
+        );
+        label.paint(canvas, Offset(index * 46.0 + (42 - label.width) / 2, (52 - label.height) / 2));
+      }
     }
   }
 

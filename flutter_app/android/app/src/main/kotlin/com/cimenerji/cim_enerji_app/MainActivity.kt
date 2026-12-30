@@ -6,11 +6,13 @@ import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.cimenerji.cim_enerji_app/cad_import"
     private var cadChannel: MethodChannel? = null
     private var pendingCadFile: Map<String, Any?>? = null
+    private var pendingCadImportStarted = false
     private var dartReady = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -22,6 +24,10 @@ class MainActivity : FlutterActivity() {
                     pendingCadFile = null
                     dartReady = true
                     result.success(pending)
+                    if (pendingCadImportStarted) {
+                        pendingCadImportStarted = false
+                        cadChannel?.invokeMethod("cadImportStarted", null)
+                    }
                 } else {
                     result.notImplemented()
                 }
@@ -47,15 +53,36 @@ class MainActivity : FlutterActivity() {
             "name" to name,
             "extension" to extension,
         )
-        if (extension == "dxf") {
-            try {
-                payload["bytes"] = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw IllegalStateException("Dosya içeriği açılamadı.")
-            } catch (error: Exception) {
-                payload["error"] = "Dosyalar uygulamasından DXF okunamadı: ${error.message}"
-            }
+        if (extension != "dxf") {
+            deliverCadFile(payload)
+            return
         }
 
+        if (dartReady) {
+            cadChannel?.invokeMethod("cadImportStarted", null)
+        } else {
+            pendingCadImportStarted = true
+        }
+        Thread({
+            var imported: File? = null
+            try {
+                val outputFile = File.createTempFile("cad-import-", ".dxf", cacheDir)
+                imported = outputFile
+                val input = contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Dosya içeriği açılamadı.")
+                input.use { source ->
+                    outputFile.outputStream().use { destination -> source.copyTo(destination) }
+                }
+                payload["path"] = outputFile.absolutePath
+            } catch (error: Exception) {
+                imported?.delete()
+                payload["error"] = "Dosyalar uygulamasından DXF okunamadı: ${error.message}"
+            }
+            runOnUiThread { deliverCadFile(payload) }
+        }, "cad-import-reader").start()
+    }
+
+    private fun deliverCadFile(payload: Map<String, Any?>) {
         if (dartReady) {
             cadChannel?.invokeMethod("openCadFile", payload)
         } else {
